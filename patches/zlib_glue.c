@@ -207,6 +207,7 @@ typedef void (*app_start_fn)(unsigned app_id, void *arg, unsigned arg_len, void 
 typedef void (*keepalive_reset_fn)(void);           /* zero the EvenHub keepalive counter */
 typedef void (*display_gate_fn)(void);               /* display semaphore take/give */
 typedef int  (*display_queue_fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+typedef uint32_t (*queue_count_fn)(uint32_t queue);  /* osMessageQueueGetCount */
 typedef void (*display_copy_fn)(void);               /* stock 576x288 -> 640x480 packed copy */
 typedef int (*compass_control_fn)(void);              /* stock Start/StopIMUCompassFunc */
 typedef int (*compass_config_fn)(uint32_t, const uint32_t *); /* sensor-hub FuncConfig */
@@ -233,6 +234,10 @@ static int cfw_draw_right_lens(void) { return FW_SIDE()==1; }
 #define FW_DISPLAY_WAIT   ((display_gate_fn)0x0047a31fU)  /* FUN_0047a31e: take display semaphore */
 #define FW_DISPLAY_SIGNAL ((display_gate_fn)0x0047a36bU)  /* FUN_0047a36a: give display semaphore */
 #define FW_DISPLAY_QUEUE  ((display_queue_fn)0x0047ac1fU) /* FUN_0047ac1e: queue type-3 refresh */
+/* How many messages wait in the display task's queue: osMessageQueueGetCount
+ * (FUN_004433a0) on the handle the display manager keeps at +0xc, the one
+ * FW_DISPLAY_QUEUE puts to and the task reads from. */
+#define FW_DISPLAY_QUEUED() (((queue_count_fn)0x004433a1U)(*(volatile uint32_t *)0x20000760U))
 #define FW_DISPLAY_COPY   ((display_copy_fn)0x00470aa1U)  /* FUN_00470aa0: stock packed-buffer copy */
 #define FW_COMPASS_START  ((compass_control_fn)0x0056311bU) /* FUN_0056311a StartIMUCompassFunc */
 #define FW_COMPASS_STOP   ((compass_control_fn)0x005631a3U) /* FUN_005631a2 StopIMUCompassFunc */
@@ -320,12 +325,34 @@ static void cfw_record_timer_paint(customCfwContext *ctx, uint32_t us);
 static int cfw_animation_present(customCfwContext *ctx, cfw_rectlist *rl, int reset_time);
 static void cfw_animation_tick(void *arg);
 
+/* How often a running animation is redrawn: once per scan of the panel. Stock
+ * leaves the JBD4010 on its 9.6 MHz oscillator at refresh setting 2 (SR1 0x10,
+ * SR2 0x24, read back on hardware), which its datasheet gives as 90 Hz, so a
+ * frame is 11 ms. The panel takes a frame whenever one is sent, so there is no
+ * scan to line up with, only its rate to match. A frame that takes longer than
+ * this to draw and send is followed at once by the next: frames then go out as
+ * fast as the display task takes them, each present waiting for the last
+ * transfer to end. */
+#define CFW_ANIMATION_FRAME_MS 11u
+
+/* Ticks left until the replay due at animation_due_ms, or 0 once it is due.
+ * No replay is ever due more than a frame ahead, so a time further off than
+ * that is one long past (a frame that overran, or the due time of a frame
+ * drawn before the tick counter wrapped), and is due as well. */
+static uint32_t cfw_animation_wait(const customCfwContext *ctx, uint32_t now) {
+    uint32_t wait=ctx->animation_due_ms-now;
+    return wait-1u<CFW_ANIMATION_FRAME_MS?wait:0;
+}
+
+/* Arrange the next replay for animation_due_ms, which whoever began a frame set
+ * one display frame on from that moment, or for the next tick if it has passed. */
 __attribute__((noinline)) static void cfw_animation_schedule(customCfwContext *ctx) {
     ctx->animation_running=ctx->animation_pending;
     if (!ctx->animation_running) return;
     if (!ctx->animation_timer) ctx->animation_timer=FW_TIMER_NEW((void *)&cfw_animation_tick,0,ctx,0);
-    ctx->animation_due_ms=FW_MS_TICK+45u;
-    if (!ctx->animation_timer || FW_TIMER_START(ctx->animation_timer,45)!=0) ctx->animation_running=0;
+    uint32_t wait=cfw_animation_wait(ctx,FW_MS_TICK);
+    if (!wait) wait=1; /* a timer cannot be started for no ticks */
+    if (!ctx->animation_timer || FW_TIMER_START(ctx->animation_timer,wait)!=0) ctx->animation_running=0;
 }
 
 /* A brightness command has started (or turned around) a fade. A frame that was
@@ -347,13 +374,17 @@ static void cfw_animation_tick(void *arg) {
     uint32_t mutex=__atomic_load_n(&ctx->image_mutex,__ATOMIC_ACQUIRE);
     if (!mutex) return;
     if (CFW_IMAGE_MUTEX_TAKE(mutex,0)!=0) {
-        if (ctx->animation_timer) FW_TIMER_START(ctx->animation_timer,45);
+        if (ctx->animation_timer) FW_TIMER_START(ctx->animation_timer,CFW_ANIMATION_FRAME_MS);
         return;
     }
-    uint32_t now=FW_MS_TICK;
+    uint32_t now=FW_MS_TICK, wait=cfw_animation_wait(ctx,now);
     if (!ctx->animation_running || !cfw_fb_lease_active()) {
         ctx->animation_running=0;
-    } else if ((int32_t)(now-ctx->animation_due_ms)>=0) {
+    } else if (wait) {
+        if (ctx->animation_timer) FW_TIMER_START(ctx->animation_timer,wait);
+    } else {
+        /* Whatever happens to this frame, the next is due a frame after it. */
+        ctx->animation_due_ms=now+CFW_ANIMATION_FRAME_MS;
         if (cfw_display_busy(ctx)) {
             cfw_animation_schedule(ctx);
         } else {
@@ -371,8 +402,6 @@ static void cfw_animation_tick(void *arg) {
                 if (!rl.direct_submitted) FW_DISPLAY_SIGNAL();
             } else cfw_animation_schedule(ctx);
         }
-    } else if (ctx->animation_timer) {
-        FW_TIMER_START(ctx->animation_timer,ctx->animation_due_ms-now);
     }
     CFW_IMAGE_MUTEX_GIVE(mutex);
 }
@@ -697,16 +726,17 @@ static int cfw_present_draw(customCfwContext *ctx, uint32_t root) {
  * Only the display task transfers the framebuffer, and it does so after
  * display_copy_hook returns, finishing before it takes its next message. So the
  * framebuffer is certain to be idle exactly while that task is inside the hook,
- * and that is when the frame is drawn: this publishes direct_pending, queues a
- * refresh and waits for the hook's answer; the hook blocks on direct_mutex
- * until the drawing is done, then lets the transfer go ahead. The drawing,
- * debug overlay included, stays on this thread because the display task has a
- * 2 KiB stack and a display list can need 12.
+ * and that is when the frame is drawn: this publishes direct_pending, sees that
+ * a refresh is queued and waits for the hook's answer; the hook blocks on
+ * direct_mutex until the drawing is done, then lets the transfer go ahead. The
+ * drawing, debug overlay included, stays on this thread because the display
+ * task has a 2 KiB stack and a display list can need 12.
  *
  * Caller owns image_mutex and the display gate. Returns 0 when the frame is
  * drawn and its refresh is on the way, 1 when the display task kept the frame
- * it has, and -1 on failure. Once a refresh is queued the display task is the
- * one that returns the gate (rl->direct_submitted). */
+ * it has, and -1 on failure. Once a refresh is on its way to the hook, ours or
+ * one that was already queued, the display task is the one that returns the
+ * gate (rl->direct_submitted). */
 static int cfw_present_frame(customCfwContext *ctx, uint32_t root, cfw_rectlist *rl) {
     uint32_t mutex = ctx->direct_mutex;
     if (!mutex) {
@@ -721,23 +751,38 @@ static int cfw_present_frame(customCfwContext *ctx, uint32_t root, cfw_rectlist 
     ctx->direct_drawn = 0;
     __atomic_store_n(&ctx->direct_pending, 1, __ATOMIC_RELEASE); /* publish last */
 
+    /* Any refresh takes the display task through the hook, so one that is
+     * already waiting in its queue (a brightness step, stock's periodic
+     * refresh) answers this present as well as one of ours would. Queue our
+     * own only when nothing waits. Otherwise, with frames going out back to
+     * back, the waiting refresh would answer this present, ours would answer
+     * the next, and every stray refresh would leave the queue one deeper for
+     * as long as the animation ran. A waiting message that turns out not to
+     * reach the hook (the task handles other kinds too) leaves the queue
+     * empty with no answer, and ours follows it then.
+     *
+     * The display task may still be sending the previous frame. It has no way
+     * to wake this thread, so look again every tick. */
     int result = -1;
-    if (FW_DISPLAY_QUEUE(0, 0, 0, 0, PANEL_W, PANEL_H) != 0) {
-        __atomic_store_n(&ctx->direct_pending, 0, __ATOMIC_RELEASE);
-    } else {
-        rl->direct_submitted = 1;
-        /* The display task may still be sending the previous frame. It has no
-         * way to wake this thread, so look again every tick. */
-        uint32_t reply = 0;
-        for (uint32_t waited = 0; waited <= CFW_DIRECT_TIMEOUT_MS; waited++) {
-            reply = __atomic_load_n(&ctx->direct_reply, __ATOMIC_ACQUIRE);
-            if (reply || waited == CFW_DIRECT_TIMEOUT_MS) break;
-            FW_DELAY_MS(1);
+    uint32_t reply, waited = 0;
+    rl->direct_submitted = 0; /* until a refresh of ours is queued */
+    while (!(reply = __atomic_load_n(&ctx->direct_reply, __ATOMIC_ACQUIRE))) {
+        if (!rl->direct_submitted && !FW_DISPLAY_QUEUED()) {
+            if (FW_DISPLAY_QUEUE(0, 0, 0, 0, PANEL_W, PANEL_H) != 0) break;
+            rl->direct_submitted = 1;
+            continue; /* an idle display task answers at once */
         }
-        if (reply == CFW_DIRECT_WAITING) result = cfw_present_draw(ctx, root);
-        else if (reply == CFW_DIRECT_HELD) result = 1;
-        /* No answer: the job stays published and the hook will retire it. */
+        if (waited++ == CFW_DIRECT_TIMEOUT_MS) break;
+        FW_DELAY_MS(1);
     }
+    if (reply == CFW_DIRECT_WAITING) result = cfw_present_draw(ctx, root);
+    else if (reply == CFW_DIRECT_HELD) result = 1;
+    /* The display task returns the gate after the hook that answers, or the
+     * one our refresh will reach; with neither, the job is taken back and the
+     * gate stays with the caller. A refresh of ours that goes unanswered
+     * leaves the job published, and the hook retires it. */
+    if (reply) rl->direct_submitted = 1;
+    else if (!rl->direct_submitted) __atomic_store_n(&ctx->direct_pending, 0, __ATOMIC_RELEASE);
     if (result < 0) ctx->direct_failed = 1;
     CFW_IMAGE_MUTEX_GIVE(mutex);
     return result;
@@ -774,6 +819,7 @@ static int cfw_animation_present(customCfwContext *ctx, cfw_rectlist *rl, int re
     ctx->animation_pending=0;
     uint32_t now=FW_MS_TICK;
     if (reset_time) { ctx->animation_origin_ms=now; ctx->frame_stale=0; }
+    ctx->animation_due_ms=now+CFW_ANIMATION_FRAME_MS;
     ctx->draw_elapsed_ms=now-ctx->animation_origin_ms;
     if (!cfw_fb_lease_active() || !ctx->screen_buffer) return -1;
     uint32_t root=ctx->root_display_list?ctx->root_display_list-1u:CFW_DRAW_SCREEN;

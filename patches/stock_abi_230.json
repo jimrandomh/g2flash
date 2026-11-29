@@ -180,6 +180,7 @@
       "0x00442f91": 1,
       "0x00442ff7": 1,
       "0x00443049": 1,
+      "0x004433a1": 1,
       "0x00465d4d": 1,
       "0x0046a673": 1,
       "0x00470aa1": 1,
@@ -195,6 +196,7 @@
       "0x0051bdfd": 1,
       "0x0056311b": 1,
       "0x005631a3": 1,
+      "0x20000760": 1,
       "0x200008b8": 1,
       "0x20077834": 1
     }
@@ -3605,6 +3607,32 @@
         }
       ],
       "stock_guard_size": 502
+    },
+    {
+      "old": null,
+      "new": "0x004433a0",
+      "method": "donor-disassembly: osMessageQueueGetCount",
+      "uses": [
+        {
+          "file": "zlib_glue.c",
+          "address": "0x004433a1",
+          "count": 1
+        }
+      ],
+      "evidence": "CMSIS-RTOS2 wrapper between osMessageQueueGetCapacity 0x443394 and osMessageQueueReset 0x4433c4: a null handle gives 0, otherwise uxQueueMessagesWaiting 0x4425aa (its FromISR form 0x4425ce in an interrupt). Whole routine and both callees guarded. Read-only: a present looks at the display task's queue before adding a refresh to it"
+    },
+    {
+      "old": null,
+      "new": "0x20000760",
+      "method": "donor-disassembly: display task message queue handle",
+      "uses": [
+        {
+          "file": "zlib_glue.c",
+          "address": "0x20000760",
+          "count": 1
+        }
+      ],
+      "evidence": "Display manager base 0x20000754 (pool literal at 0x47acd0) plus 0xc: osMessageQueueNew(96, 0x24) is stored there at 0x47a50a, the type-3 queue routine puts to it at 0x47ac5e (inside that routine's guard) and the display task reads from it at 0x47a776. Literal, creation and read guarded. Read-only"
     }
   ],
   "guards": [
@@ -4462,6 +4490,31 @@
       "address": "0x004a8d98",
       "bytes": "2de9f04788b007000d0090469946dff89c040078002804d0dff878643068002825d194f7c8fc80070dd5dff88404019045200090dff87c34dff86424dff86414012094f75fff94f7b6fcc00703d494f7b2fc400706d5dff860140a005ff0806094f7fcf85ff0ff3008b0bde8f0873800002823d194f79ffc80070dd5dff83c0401904b200090dff82c34dff81424dff81414012094f736ff94f78dfcc00703d494f789fc400706d5dff814140a005ff0806094f7d3f85ff0ff30d5e7109c142100220df10c0a504693f740f903970495adf81440cdf81880cdf81c9094f76bfc80070ed50295dff8dc03019057200090dff8c033dff8a823dff8a813042094f701ff94f758fcc00703d494f754fc400707d5dff8b4132b000a005ff0825094f79df8dff8a85340f6b834210028689af763f8002837d12300002203a930689af7dff9040028689af78af8002c29d094f732fc80070ed50294dff8740301905f200090dff85033dff83823dff83813012094f7c8fe94f71ffcc00703d494f71bfc400707d5dff84c1323000a005ff0886094f764f872f1b6fd00205ff0ff310860fee7002060e794f706fc80070dd5dff82803019067200090dff8f832dff8e022dff8e012012094f79dfe94f7f4fbc00703d494f7f0fb400706d5dff800130a005ff0806094f73af872f18cfd00205ff0ff310860fee7",
       "label": "stock dependency 004a8d98 -> 004a8d98"
+    },
+    {
+      "address": "0x004433a0",
+      "bytes": "10b50400002c01d100200ae0fff709fa002803d02000fff70af902e02000fff7f4f810bd",
+      "label": "display queue depth: osMessageQueueGetCount, whole routine"
+    },
+    {
+      "address": "0x004425aa",
+      "bytes": "10b50400002c06d1d9f173fa00205ff0ff310860fee701f08efba46b01f097fb200010bd80b5002806d1d9f162fa00205ff0ff310860fee7806b02bd",
+      "label": "display queue depth: uxQueueMessagesWaiting and its FromISR form, whole routines"
+    },
+    {
+      "address": "0x0047acd0",
+      "bytes": "54070020",
+      "label": "display queue depth: display manager base literal shared by the queue put and the display task's read"
+    },
+    {
+      "address": "0x0047a4fe",
+      "bytes": "dff8d047dff8fc2924216020c8f77ffee060e068",
+      "label": "display queue depth: display task creates its 96-message queue and stores the handle at manager+0xc"
+    },
+    {
+      "address": "0x0047a776",
+      "bytes": "dff85805c068c8f7cbfd",
+      "label": "display queue depth: display task reads its messages from the handle at manager+0xc"
     }
   ],
   "patch_sites": [
