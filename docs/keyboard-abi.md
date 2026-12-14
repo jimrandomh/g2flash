@@ -66,6 +66,8 @@ commands post further messages rather than sending phone protobufs inline.
 | `0x51d248` | AppMasterConnOpen(initType, addrType, addr, dbHandle), calls DmConnOpen(client=3); per-conn app table `0x20073908`, stride 0x44 |
 | `0x4ce3f4` | DmConnClose(client, connId, reason), 36-byte asynchronous message |
 | `0x4843a8` | AppDbFindByAddr; stock app-open uses the same lookup |
+| `0x483bac` | Next allocated, validated record after the given handle (null starts enumeration). Checks bytes +0x2f and +0x30. |
+| `0x484bc0` | AppDbClearRecordByMacAddr(type, addr), also called by stock ring unpair at `0x4b0c42`. Looks up the exact type and address, invokes AppDbDeleteRecord (`0x4837d0`), and cleans up the resolving list on success. A failed NVM invalidation restores both flags and returns false. |
 | `0x483c2c` | Counts allocated bonds by role: ten records, stride 0xc8, allocated @0x2f, role @0xc3 |
 | `0x483cc0` | New-record path evicts at five records for a role; keyboard checks before entering it |
 | `0x483db6` | Searches ten slots and marks allocation immediately; no free slot returns null |
@@ -87,6 +89,26 @@ The application security configuration at `0x7c5184` is `09 00 01 00 00 00`:
 stock auth/key distribution/OOB/initiation policy is retained. This does not
 promise authenticated pairing for a peer that selects Just Works. Bond updates
 still use the stock persistence path. There is no custom NVM format or erase.
+
+## Revision 46 pairing management
+
+WSF enumerates at most ten validated records using the stock iterator. The
+address is at +0, type at +6, role at +0xc3. The central security path at
+`0x51c84a` passes role 1 to AppDbNewRecord. Phone records have role 0.
+The stock database has no keyboard ownership bit. The other central client
+is the ring. Exclude both its stored address (config getter `0x487dc4`
+returns `0x20076650`, ringMac at +12, copied at `0x4b533a`) and current
+target (`0x200003c4`, copied into the lookup at `0x4b15be`), irrespective
+of type. This covers a disconnected ring and pending target changes.
+
+AppMasterConnOpen sets the app slot's ID at +4 and DB handle at +0.
+Close (`0x51cb4a`) clears the ID but can leave a stale pointer. Check the
+ID and the CCB in-use flag before treating that pointer as live. No live
+handle can be deleted. An owned live keyboard may be listed as active.
+FORGET revalidates role, ring addresses, ownership and the exact stored
+type and address on WSF, then verifies AppDbFindByAddr resolves the same
+handle before invoking the stock single-record clear. No new boot hooks,
+NVM format or writes to DB structures are introduced.
 
 ## ATT request building
 

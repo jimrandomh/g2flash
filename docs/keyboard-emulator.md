@@ -1,17 +1,14 @@
 # Keyboard ARM emulator verification
 
-Re-run on 2026-11-14 against this repository's Faceclaw/39 image
-(`e43be9d04031d261574f96d45cb1e0edd67bfb39f0213f323ff82d8560ae454d`) with the
-same emulator commit and Unicorn 2.1.4: all eight scenarios pass, and
-[keyboard-emulator-result.json](keyboard-emulator-result.json) is that run's
-output. The rest of this page is the original write-up for the tetramo-labs
-image.
+The [current results](keyboard-emulator-result.json) cover Faceclaw/46 with
+the pinned emulator commit and Unicorn 2.1.4. All nine scenarios passed,
+including selective pairing removal with synthetic database and storage
+imports. The original tetramo-labs run below predates pairing management.
 
 Verified on 2026-09-24 with [PaulMcMillan/g2-firmware-emulator](https://github.com/PaulMcMillan/g2-firmware-emulator)
 at commit `f30527c0b7e6fa6e9be06e7067e49468197fa258`, using its
 `CfwUnicornHarness`, manifest loader, Thumb branch decoder and allocator.
-All eight scenarios pass. The machine-readable evidence is
-[keyboard-emulator-result.json](keyboard-emulator-result.json).
+All eight original scenarios passed.
 
 This executes the exact compiled keyboard instructions from the committed
 `cfw_patches.json`, including the production context allocator, atomic operations,
@@ -56,6 +53,7 @@ execution requirement; the runner never opens a physical Bluetooth connection.
 | Fragmentation and message loss | Exact reconstruction of a 512-byte input from six fragments; queue overflow consumes a sequence; heartbeat exposes drops; failed ATT callback allocation records loss; failed DM close allocation clears ownership so a reused connId passes through. |
 | Timeout and disable | ATT timeout disconnects once; closing links stop relaying input but acknowledge indications; disable plus close drains and parks the timer. |
 | Scan and capacity | Busy scanner rejected; exact bounded scan arguments; advertising payload relayed; full central bond table rejects a new peer. |
+| Bond management (Faceclaw/46) | List legacy identities, exclude phone and both ring addresses, check live handles, stale targets, failed storage and successful removal. Restore space for a new peer. |
 | Allocation failures | Initial context OOM stays dormant; failed timer creation frees unpublished keyboard state without an invalid free. |
 
 The sender shim additionally rejects any notification emitted outside the timer

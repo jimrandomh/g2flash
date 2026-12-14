@@ -350,7 +350,89 @@ def scan_and_capacity(m):
     m.db_counts[1] = 5
     m.control(4, b"\x01" + bytes(6))
     m.drain()
+    assert not m.opens and m.packets[-1][12:14] == b"\x0a\x00"
+    m.bond = m.buf(bytes(200))
+    for i in range(3):
+        m.h.uc.mem_write(0x20073c30 + i * 0x30 + 0x16, b"\x01")
+    m.control(4, b"\x01" + bytes(6))
+    m.drain()
     assert not m.opens and m.packets[-1][12:14] == b"\x05\x00"
+    m.h.uc.mem_write(0x20073c30 + 2 * 0x30 + 0x16, b"\x00")
+    m.control(4, b"\x01" + bytes(6))
+    assert m.opens[-1][2] == m.bond  # reconnect with a full database
+
+
+def bond_management(m):
+    # Synthetic legacy records, with nonzero key material that must stay local.
+    phone, ring, target, active, stale, other = [bytes([i, 2, 3, 4, 5, 6]) for i in range(6)]
+    records = {}
+    for address in [phone, ring, target, active, stale, other]:
+        record = bytearray([0xab] * 0xc8)
+        record[:7] = address + b"\x01"
+        record[0xc3] = int(address != phone)
+        records[address] = m.buf(bytes(record))
+    m.h.uc.mem_write(0x2007665c, ring)
+    m.h.uc.mem_write(0x200003c4, target)
+    m.h.uc.mem_write(0x20073908, struct.pack("<IB", records[active], 1))
+    m.db_counts[1] = 5
+    clears = []
+    persist = False
+
+    def clear(h, c):
+        key = m.read(c.args[1], 6)
+        clears.append((c.args[0], key))
+        if persist:
+            del records[key]
+            m.db_counts[1] -= 1
+        return int(persist)
+
+    def next_bond(h, c):
+        entries = [0, *records.values(), 0]
+        return entries[entries.index(c.args[0]) + 1]
+
+    m.h.hook_import(0x483bad, next_bond)
+    m.h.hook_import(0x4843a9, lambda h, c: records.get(m.read(c.args[1], 6), 0))
+    m.h.hook_import(0x484bc1, clear)
+
+    def command(op, address=None, addr_type=1):
+        m.control(op, b"" if address is None else bytes([addr_type]) + address, request=42)
+        m.drain()
+        packet = m.packets[-1]
+        assert packet[10:12] == b"\x2a\x00" and not m.timer_active
+        return packet
+
+    assert command(0)[14] & 1
+    listed = command(13)
+    assert listed[3] == 6 and listed[14] == 13
+    assert listed[24:] == b"\x05\x01\x01" + stale + b"\x00\x01" + other + b"\x00"
+    for address in [phone, ring, target, bytes(6)]:
+        assert command(14, address)[12] == 11
+    assert command(14, stale, 0)[12] == 11
+    assert command(14, active)[12] == 3
+    assert not clears
+    # The ring target changed after the list was drawn.
+    m.h.uc.mem_write(0x200003c4, stale)
+    assert command(14, stale)[12] == 11 and not clears
+    m.h.uc.mem_write(0x200003c4, target)
+    assert command(14, stale)[12] == 12 and stale in records
+    persist = True
+    updated = command(14, stale)
+    assert updated[3] == 6 and updated[14] == 14
+    assert updated[24:] == b"\x04\x01\x01" + other + b"\x00"
+    assert clears == [(1, stale), (1, stale)]
+    assert command(14, stale)[12] == 11 and len(clears) == 2
+    m.control(1)
+    m.control(4, b"\x01" + bytes(6))
+    assert len(m.opens) == 1
+    m.h.uc.mem_write(0x20073990, struct.pack("<IB", records[other], 3))
+    m.event(0x27)
+    m.event(0x2c)
+    m.control(13, epoch=1)
+    m.drain()
+    assert m.packets[-1][24:] == b"\x04\x01\x01" + other + b"\x01"
+    m.control(14, b"\x01" + other, epoch=1)
+    m.drain()
+    assert m.packets[-1][12] == 3 and len(clears) == 2
 
 
 def allocation_failure(m):
@@ -399,7 +481,7 @@ def main():
         emulator_sources[relative] = hashlib.sha256(source).hexdigest()
     results = []
     for test in [dormant, pairing_and_routing, io_capability, att_requests,
-                 fragments_overflow_and_oom, timeout_and_disable, scan_and_capacity, allocation_failure]:
+                 fragments_overflow_and_oom, timeout_and_disable, scan_and_capacity, bond_management, allocation_failure]:
         m = KeyboardMachine(executable, layout, symbols)
         test(m)
         assert not m.alloc.invalid_frees

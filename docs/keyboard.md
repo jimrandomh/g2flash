@@ -1,4 +1,4 @@
-# BLE keyboard bridge — experimental, revision 39
+# BLE keyboard bridge — experimental, revisions 39 and 46
 
 Revision 39 implements a right-lens BLE central connection alongside the
 existing R1 ring. HID reports travel over the glasses' private GATT protocol
@@ -7,8 +7,7 @@ phone's system keyboard service.
 
 The firmware side was written for
 [tetramo-labs/g2flash](https://github.com/tetramo-labs/g2flash) (GLASSLYCFW/39)
-and is carried here unchanged apart from build glue; the wire contract is the
-same, so either project's client can drive either firmware. The hardware
+and retains its original controls. Faceclaw/46 adds pairing management. The hardware
 records further down are from that project's build. **This repository's build
 (Faceclaw/39) has passed the offline checks and the emulator scenarios but has
 not been flashed**: see [Status of this build](#status-of-this-build).
@@ -49,8 +48,28 @@ The feature has **no framebuffer/display lease and no phone-renewal timeout**.
 Once configured, it keeps forwarding through long idle periods. State is
 volatile: reboot returns to stock behavior. Initial enable/configuration and
 reconnection after a keyboard disconnect require the client. There is no boot
-reconnect, autonomous private-address resolution policy, bond-forget UI, or
+reconnect, autonomous private-address resolution policy or
 native iOS app implementation in this repository.
+
+## Manage saved pairings (Faceclaw/46)
+
+On the glasses, open **Settings > Keyboard > Bluetooth keyboard > Manage
+pairings**. Select the old address and confirm **Forget on glasses**. This
+works with the keyboard absent or after the phone lost its saved entry.
+The list includes old firmware's bonds. The phone remembers one keyboard
+for reconnect, marked with a star. Disconnect keeps its bond. Forgetting
+that keyboard waits for the link to close and clears the saved entry after
+the glasses confirm deletion. Older firmware supports phone-only removal.
+
+The right lens has three host connection slots and ten stock bond slots,
+with a limit of five per role. The ring and keyboards share the central
+limit. A keyboard which changes its address after a reset can take multiple
+slots. Bonds survive reboot. Reconnecting a known address works even at the
+limit if a connection slot is free. No pairings are automatically evicted
+by the bridge. Only allocated, validated central identities are candidates.
+The phone, the stored and target ring addresses, and live non-keyboard
+links are excluded. The database does not store device names or a bridge
+ownership tag, so check the address before removing an old entry.
 
 ## Try the reference client
 
@@ -120,6 +139,15 @@ other controls do. At most 80 bytes including the prefix.
 | 10 | READ | handle:u16, offset:u16; offset 0 = Read, nonzero = Read Blob |
 | 11 | WRITE | handle:u16, without-response:u8, length:u8, value (up to 18 bytes) |
 | 12 | WATCH | count:u8, input/indication handles:u16[count], at most 16 |
+| 13 | LIST_BONDS | empty |
+| 14 | FORGET | stored type:u8, address:6 bytes (LSB first), exactly as listed |
+
+Start with QUERY. Bit 0 of the STATUS handle advertises LIST_BONDS and
+FORGET. Both require the current epoch and work while disabled. FORGET
+refuses the active keyboard, a scan, a pending connection or a closing link.
+Wait for DISABLE and connId zero to remove the current keyboard. A successful
+LIST_BONDS or FORGET returns BONDS with the current list. Failure returns
+STATUS. After a lost reply, refresh the list before trying again.
 
 SCAN requires no owned connection and an idle stock scanner/initiator.
 CONNECT requires a free host slot and no scan. ATT controls and WATCH require
@@ -129,8 +157,9 @@ be mistaken for a new transaction. An allocation failure or unknown/malformed
 control may yield no result; the client has a bounded timeout.
 
 Firmware error codes: 0 OK, 1 bad request, 2 disabled, 3 busy, 4 stale epoch,
-5 no connection/bond space, 6 not connected, 7 not encrypted, 8 timeout,
-9 allocation failure. ATT response status is the Cordio/ATT status, not one of
+5 no connection slot (before 46, also bond space), 6 not connected, 7 not encrypted, 8 timeout,
+9 allocation failure, 10 bond table full, 11 unknown or protected identity,
+12 persistence failure. ATT response status is the Cordio/ATT status, not one of
 these control error codes.
 
 Events are true sid-0x09 EVENT notifications with **field 131**:
@@ -155,6 +184,7 @@ Events are true sid-0x09 EVENT notifications with **field 131**:
 | 3 INPUT | 13 notification / 14 indication | raw characteristic value; handle identifies the configured report |
 | 4 DM | DM event:u8, status:u8 | normally empty; 0x2e has OOB/display bytes; 0x35 has six-digit comparison value:u32 |
 | 5 ADVERT | 0 | addrType:u8, addr[6], RSSI:i8, eventType:u8, dataLen:u8, AD data |
+| 6 BONDS | 0 | allocated central:u8, peripheral:u8, then zero or more (type:u8, address[6] LSB first, active:u8) entries. Handle echoes the op (13 or 14). |
 
 No pairing keys are exported. DM events of interest: 0x27 open, 0x28 close,
 0x2a paired, 0x2b pairing failed, 0x2c encrypted, 0x2d encryption failed,
@@ -184,8 +214,7 @@ Bluetooth Classic keyboards and proprietary USB dongles are outside HOGP.
 The bridge uses the stock negotiated ATT MTU and has no separate MTU-exchange
 control. Large-report keyboards therefore need MTU interoperability testing.
 Bond-table exhaustion is reported; this implementation deliberately provides no
-bulk erase operation. A keyboard with stale keys may need its bond removed using
-the existing device tools before a fresh pairing.
+bulk erase operation. For individual removal, see [Manage saved pairings](#manage-saved-pairings-faceclaw46).
 
 Offline checks:
 
@@ -200,14 +229,19 @@ reports, external Battery report and Service Changed). The build pins the
 exact donor SHA, reviewed stock bytes and the existing MRAM ceiling.
 
 The [keyboard emulator verification](keyboard-emulator.md) additionally passes
-eight isolated ARM scenarios against the exact committed image using
+nine isolated ARM scenarios against the revision 46 image using
 PaulMcMillan/g2-firmware-emulator. It covers production trampolines, relay and
 failure handling with explicit stock-function shims. Full-system boot, real
 Bluetooth coexistence and iOS background delivery remain unverified.
 
 ### Status of this build
 
-Image SHA-256
+Faceclaw/46 passed the offline host tests and nine ARM scenarios, including
+a full table, protected addresses, a failed storage write and recovery of a
+slot. Physical testing of removal, reboot persistence and phone/ring coexistence
+is still needed. See [emulator results](keyboard-emulator-result.json).
+
+Original revision 39 image SHA-256
 `e43be9d04031d261574f96d45cb1e0edd67bfb39f0213f323ff82d8560ae454d`
 (Faceclaw/39, 2026-11-14). `run_keyboard_tests.py` and all eight
 [emulator scenarios](keyboard-emulator.md) pass against it. It has not been

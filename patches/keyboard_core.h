@@ -11,11 +11,21 @@
 #define KB_WSF_EVENT 0xfeu
 #define KB_WSF_MAGIC 0x4b42u
 
+/* Keep in sync with Faceclaw app/g2/keyboard/protocol.ts. */
+#define KB_CAP_BONDS 1u
+#define KB_CONN_COUNT 3u
+#define KB_ROLE_LIMIT 5u
+#define KB_DB_LIMIT 10u
+#define KB_PEER_LEN 7u
+#define KB_BOND_LEN (KB_PEER_LEN+1u)
+_Static_assert(2+KB_DB_LIMIT*KB_BOND_LEN<=KB_CHUNK,"bond list fits a single record");
 enum { KB_QUERY, KB_ENABLE, KB_DISABLE, KB_SCAN, KB_CONNECT, KB_DISCONNECT,
-       KB_PAIR, KB_AUTH, KB_COMPARE, KB_FIND, KB_READ, KB_WRITE, KB_WATCH };
-enum { KB_STATUS=1, KB_ATT, KB_INPUT, KB_DM, KB_ADVERT };
+       KB_PAIR, KB_AUTH, KB_COMPARE, KB_FIND, KB_READ, KB_WRITE, KB_WATCH,
+       KB_LIST_BONDS, KB_FORGET };
+enum { KB_STATUS=1, KB_ATT, KB_INPUT, KB_DM, KB_ADVERT, KB_BONDS };
 enum { KB_OK, KB_BAD_REQUEST, KB_OFF, KB_BUSY, KB_STALE, KB_NO_SPACE,
-       KB_NOT_CONNECTED, KB_NOT_ENCRYPTED, KB_TIMEOUT, KB_NO_MEMORY };
+       KB_NOT_CONNECTED, KB_NOT_ENCRYPTED, KB_TIMEOUT, KB_NO_MEMORY,
+       KB_BONDS_FULL, KB_UNKNOWN_BOND, KB_STORE_FAILED };
 
 typedef struct { uint16_t param; uint8_t event, status; } kb_hdr;
 typedef struct {
@@ -64,6 +74,8 @@ static void kb_scan_start(void);
 static int kb_can_connect(uint8_t type, const uint8_t *addr);
 static uint8_t kb_open(uint8_t type, const uint8_t *addr);
 static void kb_close(uint8_t conn);
+static uint16_t kb_list_bonds(uint8_t conn, uint8_t *out);
+static int kb_forget(uint8_t type, const uint8_t *addr);
 static int kb_pair(uint8_t conn);
 static void kb_auth(uint8_t conn, const uint8_t *passkey);
 static void kb_compare(uint8_t conn, uint8_t accept);
@@ -102,7 +114,7 @@ static void kb_status(kb_state *s, uint16_t req, uint16_t error) {
     uint8_t p[10]={s->enabled,s->conn,s->connected,s->encrypted,s->scanning,s->pending_event};
     kb_w32(p+6,s->drops);
     uint32_t before=s->drops;
-    kb_emit(s,KB_STATUS,req,error,0,p,sizeof p);
+    kb_emit(s,KB_STATUS,req,error,KB_CAP_BONDS,p,sizeof p);
     if (s->drops==before) s->reported_drops=before;
 }
 static void kb_clear_link(kb_state *s) {
@@ -133,11 +145,12 @@ static void kb_poll(kb_state *s) {
     }
 }
 static int kb_valid_control(const uint8_t *p, uint32_t n) {
-    if (!p || n<8 || n>KB_CONTROL_MAX || p[0]!='K' || p[1]!='B' || p[2]!=1 || p[3]>KB_WATCH)
+    if (!p || n<8 || n>KB_CONTROL_MAX || p[0]!='K' || p[1]!='B' || p[2]!=1 || p[3]>KB_FORGET)
         return 0;
     uint32_t body=n-8;
     switch (p[3]) {
-    case KB_CONNECT: return body==7 && p[8]<=3;
+    case KB_FORGET:
+    case KB_CONNECT: return body==KB_PEER_LEN && p[8]<=3;
     case KB_AUTH: return body==3 && ((uint32_t)p[8]|((uint32_t)p[9]<<8)|((uint32_t)p[10]<<16))<1000000;
     case KB_COMPARE: return body==1 && p[8]<=1;
     case KB_FIND: return body==4 && kb_u16(p+8) && kb_u16(p+10)>=kb_u16(p+8);
@@ -154,6 +167,21 @@ static void kb_control(kb_state *s, const uint8_t *p, uint32_t n) {
     if (op==KB_QUERY) { kb_status(s,req,KB_OK); return; }
     if (op==KB_ENABLE) { s->enabled=1; kb_status(s,req,KB_OK); return; }
     if (epoch!=s->epoch) { kb_status(s,req,KB_STALE); return; }
+    /* Management never enables the radio or starts a connection. A successful
+     * mutation returns the updated list, correlated by request and opcode. */
+    if (op==KB_LIST_BONDS || op==KB_FORGET) {
+        if (op==KB_FORGET) {
+            if (s->scanning || (s->conn && (!s->encrypted || s->closing))) error=KB_BUSY;
+            else error=(uint16_t)kb_forget(b[0],b+1);
+        }
+        if (error) kb_status(s,req,error);
+        else {
+            uint8_t list[2+KB_DB_LIMIT*KB_BOND_LEN];
+            uint16_t len=kb_list_bonds(s->conn,list);
+            kb_emit(s,KB_BONDS,req,KB_OK,op,list,len);
+        }
+        return;
+    }
     if (op==KB_DISABLE) {
         s->enabled=0; kb_disconnect(s);
         /* A bounded scan is allowed to finish; never stop somebody else's scan. */
@@ -165,7 +193,7 @@ static void kb_control(kb_state *s, const uint8_t *p, uint32_t n) {
         if (s->conn || s->scanning) error=KB_BUSY;
         else if ((error=(uint16_t)kb_can_connect(b[0],b+1))==KB_OK) {
             uint8_t conn=kb_open(b[0],b+1);
-            if (!conn || conn>3) error=KB_NO_SPACE;
+            if (!conn || conn>KB_CONN_COUNT) error=KB_NO_SPACE;
             else {
                 s->conn=conn; s->epoch++; if (!s->epoch) s->epoch++;
                 s->deadline=kb_now()+30000; s->pending=req;

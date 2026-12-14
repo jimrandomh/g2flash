@@ -36,6 +36,13 @@ static void kb_scan_start(void) { scans++; }
 static int kb_can_connect(uint8_t t,const uint8_t *a) { (void)t;(void)a;return space; }
 static uint8_t kb_open(uint8_t t,const uint8_t *a) { (void)t;(void)a;return 3; }
 static void kb_close(uint8_t c) { assert(c==3);closes++; }
+static unsigned forgets;
+static uint16_t kb_list_bonds(uint8_t conn,uint8_t *out) {
+    (void)conn;out[0]=2;out[1]=1;return 2;
+}
+static int kb_forget(uint8_t t,const uint8_t *addr) {
+    (void)t;(void)addr;forgets++;return KB_OK;
+}
 static int kb_pair(uint8_t c) { assert(c==3);return space; }
 static void kb_auth(uint8_t c,const uint8_t *p) { assert(c==3);(void)p;auth_calls++; }
 static void kb_compare(uint8_t c,uint8_t a) { assert(c==3 && a<=1); }
@@ -99,6 +106,24 @@ static void commands(void) {
     assert(kb_event(&s,&response.hdr)); /* late callback swallowed after timeout */
     dm(0x28);assert(!s.conn);
 }
+static void bonds(void) {
+    memset(&s,0,sizeof s);
+    uint8_t peer[8]={1,6,5,4,3,2,1};
+    ctl(KB_QUERY,0,0);assert(kb_u16(last()->data+14)==KB_CAP_BONDS);
+    ctl(KB_LIST_BONDS,0,0);
+    assert(!s.enabled && last()->data[3]==KB_BONDS && kb_u16(last()->data+10)==req);
+    assert(kb_u16(last()->data+14)==KB_LIST_BONDS && last()->data[24]==2);
+    unsigned before=s.head;
+    ctl(KB_FORGET,peer,6);ctl(KB_FORGET,peer,8);ctl(KB_LIST_BONDS,peer,1);
+    peer[0]=4;ctl(KB_FORGET,peer,7);assert(s.head==before && !forgets);
+    control[8]=1;kb_w16(control+6,1);kb_control(&s,control,15);
+    assert(kb_u16(last()->data+12)==KB_STALE && !forgets);
+    peer[0]=1;ctl(KB_FORGET,peer,7);
+    assert(forgets==1 && last()->data[3]==KB_BONDS && kb_u16(last()->data+14)==KB_FORGET);
+    connect();ctl(KB_DISABLE,0,0);ctl(KB_FORGET,peer,7);
+    assert(kb_u16(last()->data+12)==KB_BUSY && forgets==1);
+    dm(0x28);
+}
 static void reports(void) {
     memset(&s,0,sizeof s);connect();
     uint8_t watches[3]={1,15,0};ctl(KB_WATCH,watches,3);drain();
@@ -147,7 +172,7 @@ static void malformed(void) {
     for(unsigned trial=0;trial<20000;trial++) {
         uint8_t p[81];for(unsigned i=0;i<sizeof p;i++){x=x*1664525u+1013904223u;p[i]=(uint8_t)(x>>24);}
         unsigned n=trial%82;
-        if (trial&1) {p[0]='K';p[1]='B';p[2]=1;p[3]=(uint8_t)(trial%14);}
+        if (trial&1) {p[0]='K';p[1]='B';p[2]=1;p[3]=(uint8_t)(trial%(KB_FORGET+2));}
         if (n<=sizeof p && kb_valid_control(p,n)) { /* lengths cannot cause OOB reads */
             kb_state fresh={0};kb_control(&fresh,p,n);
         }
@@ -180,6 +205,6 @@ static void timers(void) {
     ctl(KB_DISABLE,0,0);fire_timer();process_poll();assert(!timer_pending);
 }
 int main(void) {
-    isolation();commands();reports();prompts();malformed();timers();
-    puts("PASS keyboard: isolation, commands, timeout ownership, encrypted reports, queue overflow/wrap, pairing prompts, malformed controls, timer drain/parking/retry");
+    isolation();commands();bonds();reports();prompts();malformed();timers();
+    puts("PASS keyboard: isolation, commands, bonds, timeout ownership, encrypted reports, queue overflow/wrap, pairing prompts, malformed controls, timer drain/parking/retry");
 }

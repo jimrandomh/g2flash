@@ -82,8 +82,10 @@
       "0x200777fc": 1
     },
     "keyboard.c": {
+      "0x00483bad": 1,
       "0x00483c2d": 1,
       "0x004843a9": 1,
+      "0x00484bc1": 1,
       "0x004c9fcd": 1,
       "0x004ca561": 1,
       "0x004ca759": 1,
@@ -97,9 +99,11 @@
       "0x0051d249": 1,
       "0x00550239": 1,
       "0x00579c13": 1,
+      "0x200003c4": 1,
       "0x20073908": 1,
       "0x20073c30": 1,
       "0x20073e64": 1,
+      "0x2007665c": 1,
       "0x200769b4": 1
     },
     "malloc.h": {
@@ -4280,6 +4284,76 @@
       "address": "0x004ce3f4",
       "bytes": "70b504000d00160024200af03afd00280cd019218170edb2058006710179c170447101009848007b0af039fd70bd",
       "label": "keyboard: DmConnClose client/connection/reason ABI"
+    },
+    {
+      "address": "0x00483bac",
+      "bytes": "10b40022002819d0002200e0521c1100c9b20a2909dadff8dc371400e4b2c8214c4303eb04018142f0d11000c0b20a2801db00201fe0521c00e0521c1000c0b20a2817dac821dff8ac371000c0b24843184490f82f000028efd01000c0b24843184490f830000028e7d0d2b24a4303eb020000e0002010bc7047",
+      "label": "keyboard: next allocated, validated AppDb record (null for first)"
+    },
+    {
+      "address": "0x004843d8",
+      "bytes": "a8793900c9b28842ecd12100280062f088fb0028e6d0fcf723fcc5f8c400280000e00020f2bd",
+      "label": "keyboard: AppDbFindByAddr compares type at +6 and address at +0"
+    },
+    {
+      "address": "0x00484bc0",
+      "bytes": "f8b584b006000c00002c23d1",
+      "label": "keyboard: clear by type and address"
+    },
+    {
+      "address": "0x00484c14",
+      "bytes": "21003000c0b2fff7c5fb0500002d7cd0",
+      "label": "keyboard: clear looks up the exact record"
+    },
+    {
+      "address": "0x00484c68",
+      "bytes": "29008e7902a861f03dff2800fef7acfd04002000c0b2002828d0002202a93000c0b261f0d1fe",
+      "label": "keyboard: delete with resolving-list cleanup only on success"
+    },
+    {
+      "address": "0x00484d18",
+      "bytes": "2000c0b266e0",
+      "label": "keyboard: clear returns delete result"
+    },
+    {
+      "address": "0x004837d0",
+      "bytes": "f8b584b0040094f82f0000280ad094f83000002806d094f82e0010f00f0f01d0012500e0002594f82f6094f83070002084f82f00002084f83000dff8e02a2100a079fff7eff9002807d0edb2002d02d001204df023fc01202fe084f82f6084f83070",
+      "label": "keyboard: stock delete invalidates NVM or restores allocation and validity"
+    },
+    {
+      "address": "0x0051cb4a",
+      "bytes": "10b50c002068b6f7a4fe00202071",
+      "label": "keyboard: app close clears connId at +4"
+    },
+    {
+      "address": "0x004b15b4",
+      "bytes": "9b4c0120216808720622bb49206810f10905280088f70cfb206810f109012068007ad2f7e7fe",
+      "label": "keyboard: ring target copied directly into AppDb lookup"
+    },
+    {
+      "address": "0x004b18ac",
+      "bytes": "c4030020",
+      "label": "keyboard: ring target address literal"
+    },
+    {
+      "address": "0x004b533a",
+      "bytes": "d2f743fd062210f10c0108ac200084f74cfc0e22dff8b0170aac200084f745fc062308aa1021dff8cc0788f746ff",
+      "label": "keyboard: stored ringMac at config +12"
+    },
+    {
+      "address": "0x004b54de",
+      "bytes": "0f220aa908a8fef766ff",
+      "label": "keyboard: stored ringMac passed to target setter"
+    },
+    {
+      "address": "0x00487dc4",
+      "bytes": "dff8dc077047",
+      "label": "keyboard: config getter"
+    },
+    {
+      "address": "0x004885a4",
+      "bytes": "50660720",
+      "label": "keyboard: config base literal"
     },
     {
       "address": "0x00483c2c",

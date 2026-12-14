@@ -1,14 +1,14 @@
 {
   "emulator_commit": "f30527c0b7e6fa6e9be06e7067e49468197fa258",
-  "image_sha256": "e43be9d04031d261574f96d45cb1e0edd67bfb39f0213f323ff82d8560ae454d",
+  "image_sha256": "546549378fd6e98a07520c8e198bd856ef86660f2f628e403806b0999e46599c",
   "emulator_sources": {
     "src/g2emu/cfw_symbols.py": "a10f80d1b966868671d8573e39fe1e4fadf78391dc4c5996e3e329d610ce3297",
     "src/g2emu/unicorn_harness.py": "4affbed0541bf990b7399d30993c6793ed126bebc0875adeffa9474d0af7936c",
     "src/g2emu/firmware.py": "fc929c6b4d22974a614372a8f5597ba3eb9a8e7b9b978240f4038e2c23cab5c1"
   },
   "unicorn_version": "2.1.4",
-  "python_version": "3.14.8",
-  "injected_sha256": "d001df19236ac604af533cc66423498fa8d40fca8d5879c526b562103e6e3458",
+  "python_version": "3.15.2",
+  "injected_sha256": "00dcbd6e0063aabce89731361f23a855bbe3b54534888de370f5da936718509a",
   "hook_sites_verified": 5,
   "scope": "isolated ARM execution with explicit synthetic 2.3.0.24 stock imports; not boot/radio/iOS qualification",
   "results": [
@@ -21,43 +21,49 @@
     {
       "scenario": "pairing_and_routing",
       "passed": true,
-      "executed_instruction_addresses": 1381,
+      "executed_instruction_addresses": 1266,
       "stock_import_calls": 200
     },
     {
       "scenario": "io_capability",
       "passed": true,
-      "executed_instruction_addresses": 1181,
+      "executed_instruction_addresses": 1082,
       "stock_import_calls": 58
     },
     {
       "scenario": "att_requests",
       "passed": true,
-      "executed_instruction_addresses": 1396,
+      "executed_instruction_addresses": 1288,
       "stock_import_calls": 251
     },
     {
       "scenario": "fragments_overflow_and_oom",
       "passed": true,
-      "executed_instruction_addresses": 1394,
+      "executed_instruction_addresses": 1284,
       "stock_import_calls": 240
     },
     {
       "scenario": "timeout_and_disable",
       "passed": true,
-      "executed_instruction_addresses": 1500,
+      "executed_instruction_addresses": 1367,
       "stock_import_calls": 158
     },
     {
       "scenario": "scan_and_capacity",
       "passed": true,
-      "executed_instruction_addresses": 1101,
-      "stock_import_calls": 80
+      "executed_instruction_addresses": 1039,
+      "stock_import_calls": 117
+    },
+    {
+      "scenario": "bond_management",
+      "passed": true,
+      "executed_instruction_addresses": 1319,
+      "stock_import_calls": 250
     },
     {
       "scenario": "allocation_failure",
       "passed": true,
-      "executed_instruction_addresses": 223,
+      "executed_instruction_addresses": 184,
       "stock_import_calls": 7
     }
   ]

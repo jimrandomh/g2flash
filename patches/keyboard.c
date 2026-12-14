@@ -15,6 +15,10 @@ _Static_assert(offsetof(kb_advert,addr)==12, "Cordio advertising ABI");
 #define KB_CCB ((volatile uint8_t *)0x20073c30u)
 #define KB_SCAN_STATE (*(volatile uint8_t *)(0x200769b4u+0x18u))
 #define KB_DB_FIND ((void *(*)(uint8_t,const uint8_t *))0x004843a9u)
+#define KB_DB_NEXT ((const uint8_t *(*)(const uint8_t *))0x00483badu)
+#define KB_DB_CLEAR ((uint8_t (*)(uint8_t,const uint8_t *))0x00484bc1u)
+#define KB_RING_MAC ((const uint8_t *)0x2007665cu)
+#define KB_RING_TARGET ((const uint8_t *)0x200003c4u)
 #define KB_DB_COUNT ((uint8_t (*)(uint8_t))0x00483c2du)
 #define KB_APP_OPEN ((uint8_t (*)(uint8_t,uint8_t,const uint8_t *,void *))0x0051d249u)
 #define KB_DM_CLOSE ((void (*)(uint8_t,uint8_t,uint8_t))0x004ce3f5u)
@@ -44,7 +48,7 @@ static void kb_schedule(kb_state *s) {
 }
 static int kb_scan_available(void) {
     if (KB_SCAN_STATE) return 0;
-    for (unsigned i=0;i<3;i++) {
+    for (unsigned i=0;i<KB_CONN_COUNT;i++) {
         volatile uint8_t *c=KB_CCB+0x30*i;
         if (c[0x16] && c[0xc]==255 && c[0xd]==255) return 0;
     }
@@ -54,27 +58,81 @@ static void kb_scan_start(void) {
     const uint8_t active=1;
     KB_SCAN_START(1,0,&active,1,5000,0);
 }
+/* AppDb records don't tag which client made them. The two central clients
+ * are the ring and this bridge. Exclude both stored and pending ring targets,
+ * even with no ring link or when the other lens owns it. Never expose keys. */
+enum { KB_DB_TYPE=6, KB_DB_ROLE=0xc3, KB_CENTRAL=1, KB_APP_CONN_ID=4 };
+static uint8_t *kb_app_conn(uint8_t conn) { return KB_APP_CONN+0x44u*(conn-1u); }
+static int kb_same_addr(const uint8_t *a, const uint8_t *b) {
+    for (unsigned i=0;i<6;i++) if (a[i]!=b[i]) return 0;
+    return 1;
+}
+static int kb_accessory(const uint8_t *record) {
+    return record[KB_DB_ROLE]==KB_CENTRAL && record[KB_DB_TYPE]<=3 &&
+           !kb_same_addr(record,KB_RING_MAC) && !kb_same_addr(record,KB_RING_TARGET);
+}
+/* The app leaves the DB handle behind on close but clears its connId (+4).
+ * Also check the CCB during opening. Never delete a live record. */
+static uint8_t kb_owner(const uint8_t *record) {
+    for (uint8_t conn=1;conn<=KB_CONN_COUNT;conn++) {
+        uint8_t *app=kb_app_conn(conn);
+        if ((app[KB_APP_CONN_ID] || KB_CCB[0x30u*(conn-1u)+0x16]) && *(void **)app==record) return conn;
+    }
+    return 0;
+}
+static uint16_t kb_list_bonds(uint8_t conn, uint8_t *out) {
+    out[0]=KB_DB_COUNT(KB_CENTRAL); out[1]=KB_DB_COUNT(0);
+    uint16_t n=2;
+    const uint8_t *r=0;
+    for (unsigned i=0;i<KB_DB_LIMIT;i++) {
+        r=KB_DB_NEXT(r); /* only allocated, validated records */
+        if (!r) break;
+        if (!kb_accessory(r)) continue;
+        uint8_t owner=kb_owner(r);
+        if (owner && owner!=conn) continue;
+        out[n++]=r[KB_DB_TYPE];
+        kb_copy(out+n,r,6); n+=6;
+        out[n++]=owner!=0;
+    }
+    return n;
+}
+static int kb_forget(uint8_t type, const uint8_t *addr) {
+    /* Re-check the exact identity on WSF, never a slot number from an old
+     * list. Stock clear persists the deletion and rolls back on NVM failure. */
+    const uint8_t *r=0;
+    for (unsigned i=0;i<KB_DB_LIMIT;i++) {
+        r=KB_DB_NEXT(r);
+        if (!r) break;
+        if (r[KB_DB_TYPE]!=type || !kb_same_addr(r,addr)) continue;
+        if (!kb_accessory(r)) break;
+        if (kb_owner(r)) return KB_BUSY;
+        /* Find normalizes identity types and updates last-use time. Only
+         * touch a candidate after filtering, and require the same handle. */
+        if (KB_DB_FIND(type,addr)!=r) break;
+        return KB_DB_CLEAR(type,addr) ? KB_OK : KB_STORE_FAILED;
+    }
+    return KB_UNKNOWN_BOND;
+}
 static int kb_db_space(void) {
-    unsigned central=KB_DB_COUNT(1),peripheral=KB_DB_COUNT(0);
-    return central<5 && central+peripheral<10;
+    unsigned central=KB_DB_COUNT(KB_CENTRAL),peripheral=KB_DB_COUNT(0);
+    return central<KB_ROLE_LIMIT && central+peripheral<KB_DB_LIMIT;
 }
 static int kb_can_connect(uint8_t type, const uint8_t *addr) {
     if (!kb_scan_available()) return KB_BUSY;
     unsigned free=0;
-    for (unsigned i=0;i<3;i++) if (!KB_CCB[0x30*i+0x16]) free++;
+    for (unsigned i=0;i<KB_CONN_COUNT;i++) if (!KB_CCB[0x30*i+0x16]) free++;
     if (!free) return KB_NO_SPACE;
-    if (!KB_DB_FIND(type,addr) && !kb_db_space()) return KB_NO_SPACE;
+    if (!KB_DB_FIND(type,addr) && !kb_db_space()) return KB_BONDS_FULL;
     return KB_OK;
 }
 static uint8_t kb_open(uint8_t type, const uint8_t *addr) {
     return KB_APP_OPEN(1,type,addr,KB_DB_FIND(type,addr));
 }
 static void kb_close(uint8_t conn) { KB_DM_CLOSE(3,conn,0x13); }
-static uint8_t *kb_app_conn(uint8_t conn) { return KB_APP_CONN+0x44u*(conn-1u); }
 static int kb_pair(uint8_t conn) {
     uint8_t *app=kb_app_conn(conn);
     if (app[8]) return KB_BUSY; /* stock security operation in flight */
-    if (!*(void **)app && !kb_db_space()) return KB_NO_SPACE;
+    if (!*(void **)app && !kb_db_space()) return KB_BONDS_FULL;
     KB_SEC_START(conn,1,app);
     return KB_OK;
 }
